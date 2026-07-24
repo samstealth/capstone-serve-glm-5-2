@@ -1,5 +1,33 @@
 # Serve GLM-5.2 like a company would
 
+## What you'll build
+
+You stand up the full inference service around GLM-5.2, a 753B-parameter open-weight
+model: a multi-GPU vLLM engine (tensor-parallel, PagedAttention, continuous batching,
+MTP speculative decoding), a gateway that authenticates, rate-limits, streams over SSE,
+retries, fails over, and sheds cleanly, Kubernetes autoscaling on queue depth and
+KV-cache pressure, and a load-test harness that drives the whole thing past its limit.
+The one graded artifact is `loadtest/report/goodput_curve.png`: raw throughput and
+goodput against offered load, with the concurrency ceiling marked where goodput crosses
+the SLO.
+
+## How to finish this capstone
+
+You are done when:
+
+- The vLLM engine serves your chosen precision and the gateway sits in front on `:8080`
+  with auth, rate limits, retries, fallback, and shedding all live.
+- A sweep has run against the gateway and written a per-level summary plus the
+  concurrency ceiling to `loadtest/report/`.
+- The graded artifact `loadtest/report/goodput_curve.png` is rendered and you can point
+  to the load where goodput crosses the SLO (p95 TTFT ≤ 2,000 ms, p99 latency ≤ 20 s,
+  success rate ≥ 99%, goodput ≥ 95% of offered). That load is your named concurrency
+  ceiling.
+- The 3× spike (`make spike`) shows the service queue and shed with clean 429s, not
+  cascade.
+- Every serving number you report was measured with the harness on your own hardware,
+  and every cited fact carries its source URL.
+
 A capstone for the Vizuara inference track. You take a 753B-parameter open-weight
 model, GLM-5.2, and stand up the service a company would run around it: a multi-GPU
 vLLM engine, a gateway that authenticates and rate-limits and streams and fails over,
