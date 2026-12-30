@@ -23,7 +23,7 @@ You are done when:
   to the load where goodput crosses the SLO (p95 TTFT ≤ 2,000 ms, p99 latency ≤ 20 s,
   success rate ≥ 99%, goodput ≥ 95% of offered). That load is your named concurrency
   ceiling.
-- The 3× spike (`make spike`) shows the service queue and shed with clean 429s, not
+- The 3× spike (`make spike-harness`) shows the service queue and shed with clean 429s, not
   cascade.
 - Every serving number you report was measured with the harness on your own hardware,
   and every cited fact carries its source URL.
@@ -148,8 +148,12 @@ two nodes with pipeline parallelism. The reasoning is worked out in
    and writes a per-level summary plus the concurrency ceiling to `loadtest/report/`.
 6. **Render the curve.** `make curve` draws goodput versus throughput with the ceiling
    marked, from the run you just did.
-7. **Run the spike.** `make spike` drives 3× the sustainable rate and shows the
-   service queue and shed with clean 429s rather than cascade.
+7. **Run the spike.** `make spike-harness` sends at the sweep's measured sustainable
+   rate, then 3× that, then the base rate again, on a fixed schedule whatever the
+   responses (open loop, as real traffic arrives). It passes if the service queues
+   and sheds with clean 429s while admitted requests keep their goodput, and is back
+   within SLO in the recovery phase. It writes `loadtest/report/spike.json` and a
+   timeline, `spike_timeline.png`. `make spike` is the GuideLLM variant.
 8. **Read it in Grafana.** `make up` brings up the gateway, the mock engine,
    Prometheus, and Grafana together, with the dashboards from `observability/`.
 9. **Deploy to Kubernetes** with the manifests in `deploy/` when you have a real
@@ -174,17 +178,19 @@ make gateway              # the gateway on :8080, in another shell
 make loadtest LEVELS=1,2,4,8,16,32,64 REQUESTS=64   # a shorter sweep → loadtest/report/
 make curve                # render loadtest/report/goodput_curve.png
 make ceiling              # per-level table, 429s split into overloaded vs rate-limited
+make spike-harness        # 3x spike → loadtest/report/spike_timeline.png (~2.5 min)
 # The default gateway admits 256 at once, far past the stub's 16 slots, so past 16
-# concurrent the queue builds inside the engine: the cascade. Restart the gateway
-# with admission control sized to the engine and sweep again to watch it shed:
-GATEWAY_MAX_INFLIGHT=16 GATEWAY_MAX_QUEUE=0 make gateway
+# concurrent the queue builds inside the engine: the cascade, and the spike fails.
+# Restart the gateway with admission control sized to the engine and run both again
+# to watch it shed instead:
+GATEWAY_MAX_INFLIGHT=16 GATEWAY_MAX_QUEUE=16 make gateway
 make test                 # unit tests: auth, 429, SSE, fallback, shedding, SLO math, harness
 
 # --- On a GPU cluster: serve GLM-5.2 for real --------------------------------
 make serve                # vLLM, tensor-parallel, from MODEL_ID / DTYPE / TP size
 make gateway              # gateway in front of the engine pool(s)
 make sweep                # GuideLLM sweep: goodput vs offered load (FACTS §4)
-make spike                # the 3× spike: queue and shed, not cascade
+make spike-harness        # the 3× spike: queue and shed, not cascade (or `make spike`, GuideLLM)
 make curve                # the goodput-vs-throughput figure with the ceiling marked
 make ceiling              # print the concurrency ceiling from the run
 NODE_USD_PER_HOUR=... make cost   # self-hosted cost per 1M good tokens vs hosted price
@@ -239,7 +245,7 @@ against these; they are never phrased as achieved performance. Full file:
 | Success rate under load | `make loadtest` | you measure |
 | Goodput vs offered load | `make loadtest` then `make curve` | you measure |
 | Concurrency ceiling | `make ceiling` | you measure |
-| Behaviour under 3× spike | `make spike` | you measure |
+| Behaviour under 3× spike | `make spike-harness` → `loadtest/report/spike.json` verdict + timeline | you measure |
 | Self-hosted cost / 1M good tokens | `NODE_USD_PER_HOUR=… make cost` | you measure |
 
 The graded artifact is `loadtest/report/goodput_curve.png`: two curves against offered

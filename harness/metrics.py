@@ -47,14 +47,19 @@ class RequestRecord:
     shed: bool = False               # refused with a clean 429 (rate limit / admission)
     itl_samples: List[float] = field(default_factory=list)
     shed_reason: Optional[str] = None  # rate_limited / overloaded / unknown, when shed
+    # Set by the open-loop spike: seconds from the start of the run to the send, and
+    # the phase (baseline / spike / recovery) the request was sent in.
+    sent_s: Optional[float] = None
+    phase: Optional[str] = None
 
     def to_json(self) -> dict:
         d = asdict(self)
-        # Keep the JSONL small: drop the per-token samples and the empty reason.
+        # Keep the JSONL small: drop the per-token samples and fields left unset.
         if not self.itl_samples:
             d.pop("itl_samples", None)
-        if self.shed_reason is None:
-            d.pop("shed_reason", None)
+        for key in ("shed_reason", "sent_s", "phase"):
+            if d.get(key) is None:
+                d.pop(key, None)
         return d
 
 
@@ -123,6 +128,9 @@ def summarize(records: Sequence[RequestRecord], slo: Slo, duration_s: float) -> 
         # None when the service admitted nothing, so there was nothing to succeed at.
         "success_rate": round(len(completed) / admitted, 4) if admitted else None,
         "goodput_fraction": round(len(good) / offered, 4) if offered else 0.0,
+        # Goodput among the requests the service took on. Shedding lowers goodput
+        # but should leave this high; a cascade drags it down.
+        "admitted_goodput_fraction": round(len(good) / admitted, 4) if admitted else None,
         "requests_per_s": round(rate(len(completed)), 3),
         "output_tokens_per_s": round(rate(total_output), 2),
         "good_output_tokens_per_s": round(rate(good_output), 2),
@@ -148,6 +156,71 @@ def _slo_met(summary: Dict, slo: Slo) -> bool:
         (summary["goodput_fraction"] >= slo.goodput_fraction),
     ]
     return all(checks)
+
+
+def spike_verdict(phases: Dict[str, Dict], slo: Slo) -> Dict:
+    """Did the service queue and shed through the spike, or cascade?
+
+    ``phases`` maps ``baseline`` / ``spike`` / ``recovery`` to their summaries. The
+    required behaviour (``loadtest/slo.yaml``) is: during the spike, requests the
+    service admits keep the goodput target and do not fail, the excess is refused
+    with clean 429s, and once the spike ends the service is back to meeting its SLO
+    rather than still working off a backlog. Each check is reported on its own so a
+    failure says which part broke.
+    """
+    target = slo.goodput_fraction
+    spike = phases["spike"]
+    recovery = phases.get("recovery")
+
+    def kept(summary: Optional[Dict]) -> bool:
+        value = summary.get("admitted_goodput_fraction") if summary else None
+        return value is not None and value >= target
+
+    checks = {
+        "admitted_kept_goodput": kept(spike),
+        "no_hard_failures": spike["success_rate"] is not None and spike["success_rate"] >= slo.success_rate,
+    }
+    if recovery is not None:
+        checks["recovered_after_spike"] = kept(recovery)
+    passed = all(checks.values())
+    shed = spike.get("shed_overloaded", 0)
+    adm = spike.get("admitted_goodput_fraction")
+    adm_txt = "n/a" if adm is None else f"{adm:.0%}"
+
+    if passed and shed:
+        note = (f"queued and shed: {shed} clean 429s during the spike, and admitted requests "
+                f"kept {adm_txt} goodput (target {target:.0%})")
+    elif passed:
+        note = ("absorbed the spike without shedding, so the spike stayed within capacity; "
+                "check the base rate or raise --spike-multiplier")
+    else:
+        broken = []
+        if not checks["admitted_kept_goodput"]:
+            broken.append(f"admitted goodput fell to {adm_txt} during the spike")
+        if not checks["no_hard_failures"]:
+            sr = spike["success_rate"]
+            broken.append(f"success rate {'n/a' if sr is None else f'{sr:.1%}'} (errors, not clean 429s)")
+        if not checks.get("recovered_after_spike", True):
+            rec = recovery.get("admitted_goodput_fraction")
+            broken.append(f"recovery goodput {'n/a' if rec is None else f'{rec:.0%}'}, still working off the backlog")
+        note = "cascade: " + "; ".join(broken)
+    return {"passed": passed, "checks": checks, "note": note}
+
+
+def sustainable_rate(sweep: Dict) -> Optional[Dict]:
+    """The request rate a sweep sustained at its concurrency ceiling, if it found one.
+
+    This is the "measured sustainable rate" the 3x spike multiplies. Returns
+    ``{"rate": requests_per_s, "concurrency": ceiling}``, or ``None`` when the sweep
+    has no ceiling level to read it from.
+    """
+    ceiling = (sweep.get("ceiling") or {}).get("ceiling_concurrency")
+    if ceiling is None:
+        return None
+    for level in sweep.get("levels", []):
+        if level.get("offered_concurrency") == ceiling and level.get("requests_per_s"):
+            return {"rate": level["requests_per_s"], "concurrency": ceiling}
+    return None
 
 
 def find_ceiling(levels: List[Dict], slo: Slo) -> Dict:

@@ -23,7 +23,7 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import httpx
 
@@ -197,6 +197,63 @@ def _content_delta(event: dict) -> str:
         return ""
     delta = choice.get("delta") or {}
     return delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning") or ""
+
+
+async def run_phases(
+    spec: RequestSpec,
+    phases: Sequence[Tuple[str, float, float]],
+    *,
+    client: Optional[httpx.AsyncClient] = None,
+) -> Tuple[List[RequestRecord], float]:
+    """Send requests on a fixed schedule, phase after phase, whatever the responses.
+
+    ``phases`` is a list of ``(name, rate_per_s, seconds)``. This is an open-loop
+    load: arrivals keep coming at the phase's rate even when the service slows down
+    or refuses work, which is what real traffic does in a spike. A closed loop (a
+    fixed number of clients that each wait for an answer) cannot overload a service
+    this way, because its clients slow down with it.
+
+    Phases run back to back without a pause, so a backlog built in one phase carries
+    into the next; that carry-over is what the recovery phase is there to see. Every
+    record is tagged with its phase and its send time. The pool has no connection cap,
+    so requests never wait inside the client and every delay measured is the
+    service's. Returns the records and the wall time until the last one finished.
+    """
+    records: List[RequestRecord] = []
+
+    async def drive(c: httpx.AsyncClient) -> float:
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        tasks = []
+
+        async def fire(index: int, phase: str, sent_s: float) -> None:
+            rec = await one_request(c, spec, api_key=spec.key_for(index))
+            rec.phase = phase
+            rec.sent_s = round(sent_s, 4)
+            records.append(rec)
+
+        phase_start = 0.0
+        index = 0
+        for name, rate, seconds in phases:
+            if rate <= 0 or seconds <= 0:
+                raise ValueError(f"phase {name!r} needs a positive rate and duration")
+            for k in range(int(round(rate * seconds))):
+                delay = start + phase_start + k / rate - loop.time()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                tasks.append(asyncio.create_task(fire(index, name, loop.time() - start)))
+                index += 1
+            phase_start += seconds
+        await asyncio.gather(*tasks)
+        return loop.time() - start
+
+    if client is not None:
+        duration = await drive(client)
+    else:
+        limits = httpx.Limits(max_connections=None, max_keepalive_connections=None)
+        async with httpx.AsyncClient(limits=limits) as own:
+            duration = await drive(own)
+    return records, duration
 
 
 async def run_level(

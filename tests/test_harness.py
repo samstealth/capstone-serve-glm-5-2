@@ -16,7 +16,9 @@ import json
 import httpx
 import pytest
 
-from harness.load_client import RequestSpec, classify_429, one_request, parse_api_keys, run_level
+from harness.load_client import (
+    RequestSpec, classify_429, one_request, parse_api_keys, run_level, run_phases,
+)
 from harness.mock_engine import EngineSim, create_app
 
 
@@ -165,3 +167,18 @@ async def test_reasoning_tokens_count_toward_ttft_and_output():
         rec = await one_request(client, _spec())
     assert rec.success is True
     assert rec.output_tokens == 3
+
+
+# --- the open-loop spike ------------------------------------------------------
+async def test_run_phases_keeps_the_schedule_and_tags_each_request():
+    transport = httpx.MockTransport(lambda r: httpx.Response(429, content=_error("service_overloaded")))
+    phases = [("baseline", 40.0, 0.25), ("spike", 120.0, 0.25), ("recovery", 40.0, 0.25)]
+    async with httpx.AsyncClient(transport=transport) as client:
+        records, duration = await run_phases(_spec(api_keys=("k",)), phases, client=client)
+    by_phase = {name: [r for r in records if r.phase == name] for name, _, _ in phases}
+    assert {k: len(v) for k, v in by_phase.items()} == {"baseline": 10, "spike": 30, "recovery": 10}
+    # Sends follow the clock, not the responses: each phase starts where the last ended.
+    assert max(r.sent_s for r in by_phase["baseline"]) < 0.26
+    assert min(r.sent_s for r in by_phase["spike"]) >= 0.24
+    assert min(r.sent_s for r in by_phase["recovery"]) >= 0.49
+    assert 0.7 <= duration < 1.5

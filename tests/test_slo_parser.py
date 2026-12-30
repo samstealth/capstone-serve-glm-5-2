@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from harness.metrics import RequestRecord, find_ceiling, is_good, percentile, summarize
+from harness.metrics import (
+    RequestRecord, find_ceiling, is_good, percentile, spike_verdict, summarize, sustainable_rate,
+)
 from harness.slo import Slo, load_slo
 
 REPO = Path(__file__).resolve().parents[1]
@@ -148,3 +150,53 @@ def test_find_ceiling_none_pass():
     ceiling = find_ceiling(levels, slo)
     assert ceiling["ceiling_concurrency"] is None
     assert ceiling["first_failing_concurrency"] == 1
+
+
+def _phase(good=0, missed=0, shed=0, failed=0):
+    """A phase summary built from counts of each outcome."""
+    slo = _slo()
+    recs = [RequestRecord(ttft_s=0.4, e2e_s=4.0, output_tokens=256, status=200, success=True)
+            for _ in range(good)]
+    recs += [RequestRecord(ttft_s=6.0, e2e_s=12.0, output_tokens=256, status=200, success=True)
+             for _ in range(missed)]
+    recs += [RequestRecord(ttft_s=None, e2e_s=None, output_tokens=0, status=429, success=False,
+                           shed=True, shed_reason="overloaded") for _ in range(shed)]
+    recs += [RequestRecord(ttft_s=None, e2e_s=None, output_tokens=0, status=502, success=False)
+             for _ in range(failed)]
+    return summarize(recs, slo, duration_s=30.0)
+
+
+def test_spike_verdict_passes_when_it_sheds_and_keeps_admitted_goodput():
+    v = spike_verdict({"baseline": _phase(good=90), "spike": _phase(good=90, shed=180),
+                       "recovery": _phase(good=90)}, _slo())
+    assert v["passed"] is True
+    assert v["note"].startswith("queued and shed: 180 clean 429s")
+
+
+def test_spike_verdict_names_a_cascade():
+    v = spike_verdict({"baseline": _phase(good=90), "spike": _phase(good=40, missed=230),
+                       "recovery": _phase(good=10, missed=80)}, _slo())
+    assert v["passed"] is False
+    assert v["checks"]["admitted_kept_goodput"] is False
+    assert v["checks"]["recovered_after_spike"] is False
+    assert v["note"].startswith("cascade:")
+
+
+def test_spike_verdict_flags_errors_even_with_shedding():
+    v = spike_verdict({"spike": _phase(good=90, shed=100, failed=10)}, _slo())
+    assert v["checks"]["no_hard_failures"] is False
+    assert v["passed"] is False
+
+
+def test_spike_verdict_says_when_the_spike_stayed_within_capacity():
+    v = spike_verdict({"spike": _phase(good=270), "recovery": _phase(good=90)}, _slo())
+    assert v["passed"] is True
+    assert "without shedding" in v["note"]
+
+
+def test_sustainable_rate_reads_the_ceiling_level():
+    sweep = {"ceiling": {"ceiling_concurrency": 16},
+             "levels": [{"offered_concurrency": 8, "requests_per_s": 1.9},
+                        {"offered_concurrency": 16, "requests_per_s": 2.95}]}
+    assert sustainable_rate(sweep) == {"rate": 2.95, "concurrency": 16}
+    assert sustainable_rate({"ceiling": {"ceiling_concurrency": None}, "levels": []}) is None

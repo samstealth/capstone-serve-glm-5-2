@@ -9,6 +9,10 @@ TARGET_BASE_URL ?= http://localhost:8080/v1
 # shorter sweep, e.g.  make loadtest LEVELS=1,2,4,8,16,32,64 REQUESTS=64
 LEVELS ?= 1,2,4,8,16,32,64,128
 REQUESTS ?= 200
+# The harness spike: the baseline rate ("auto" reads the sweep's sustainable rate
+# from loadtest/report/summary.json) and the length of each of its three phases.
+BASE_RATE ?= auto
+PHASE_SECONDS ?= 30
 
 .DEFAULT_GOAL := help
 
@@ -46,8 +50,13 @@ sweep: ## GuideLLM sweep variant (needs guidellm installed). Same output dir.
 	bash loadtest/guidellm_sweep.sh
 
 .PHONY: spike
-spike: ## The 3x spike test: drive past sustainable rate, show queue + shed, not cascade.
+spike: ## GuideLLM 3x spike variant (needs guidellm installed; one key, set SUSTAINABLE_RPS).
 	bash loadtest/guidellm_spike.sh
+
+.PHONY: spike-harness
+spike-harness: ## The 3x spike, pure-Python and open loop: base rate, 3x, recovery. Writes spike.json + spike_timeline.png.
+	$(PY) -m harness.run_harness --base-url $(TARGET_BASE_URL) --profile spike --base-rate $(BASE_RATE) --phase-seconds $(PHASE_SECONDS) --slo loadtest/slo.yaml --out loadtest/report
+	$(PY) -m analysis.spike_timeline --report loadtest/report/spike.json --out loadtest/report/spike_timeline.png
 
 # --- Analysis -----------------------------------------------------------------
 .PHONY: curve
