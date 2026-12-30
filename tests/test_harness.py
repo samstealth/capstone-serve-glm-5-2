@@ -144,3 +144,24 @@ async def test_mock_engine_streams_through_its_queue():
         records, _ = await run_level(spec, concurrency=3, num_requests=3, client=client)
     assert [r.success for r in records] == [True, True, True]
     assert [r.output_tokens for r in records] == [5, 5, 5]
+
+
+async def test_reasoning_tokens_count_toward_ttft_and_output():
+    # A model served with --reasoning-parser streams thinking in reasoning_content.
+    def frame(delta: dict) -> str:
+        return "data: " + json.dumps({"choices": [{"index": 0, "delta": delta}]}) + "\n\n"
+
+    body = (
+        frame({"role": "assistant"})
+        + frame({"reasoning_content": "think "})
+        + frame({"reasoning": "more "})
+        + frame({"content": "answer"})
+        + "data: [DONE]\n\n"
+    )
+    transport = httpx.MockTransport(
+        lambda r: httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+    )
+    async with httpx.AsyncClient(transport=transport) as client:
+        rec = await one_request(client, _spec())
+    assert rec.success is True
+    assert rec.output_tokens == 3

@@ -14,20 +14,22 @@ metadata:
   namespace: glm-serving
 spec:
   model:
-    uri: hf://zai-org/GLM-5.2
+    # Z.ai's pre-quantized FP8 checkpoint: vLLM reads the FP8 scheme from it, so no
+    # --quantization flag, and the download is half the BF16 repo's (FACTS §3.1).
+    uri: hf://zai-org/GLM-5.2-FP8
     name: zai-org/GLM-5.2
   # The engine and its parallelism. FP8 weights (~753 GB) fit an 8xH200 node with
-  # tensor parallelism 8 (FACTS §3); change the GPU count and dtype to match your
-  # node per engine/quantization_notes.md.
+  # tensor parallelism 8 (FACTS §3, §3.1); change the GPU count and checkpoint to
+  # match your node per engine/quantization_notes.md.
   engine:
     runtime: vllm
     args:
-      - "--quantization=fp8"
       - "--tensor-parallel-size=8"
+      - "--kv-cache-dtype=fp8"
       - "--gpu-memory-utilization=0.90"
       - "--max-model-len=131072"
       - "--enable-chunked-prefill"
-      - "--speculative-config={\"method\":\"mtp\",\"num_speculative_tokens\":3}"
+      - "--speculative-config={\"method\":\"mtp\",\"num_speculative_tokens\":5}"
     env:
       - name: HF_TOKEN
         valueFrom:

@@ -56,7 +56,8 @@ Two smaller disciplines that a sharp reader checks:
 | Speculative decoding | Improved Multi-Token Prediction (MTP) layer, acceptance length up to +20% | REF | [HF: zai-org/GLM-5.2](https://huggingface.co/zai-org/GLM-5.2) |
 
 Note on the total count: the Hugging Face card lists **753B**. One market aggregator paraphrased
-it as 744B; we use the card figure (753B) and flag the discrepancy rather than average them.
+it as 744B, and vLLM's recipe says ~743B total / 39B active; we use the card figure (753B) and
+flag the discrepancy rather than average them.
 
 ### 1.1 Published quality benchmarks (all REF — we cite, we did not run them)
 
@@ -135,6 +136,28 @@ pinned from a primary source, and the usable KV budget depends on `--gpu-memory-
 and the tensor-parallel layout. It is therefore a MEASURE: read it off vLLM's own startup log
 and `/metrics` on the target cluster, do not estimate it here.
 
+### 3.1 Real checkpoints and rental prices (REF, snapshot of 2026-12-30)
+
+The CALC table sizes an ideal checkpoint where every weight has the stated width. Real
+checkpoints keep some tensors (embeddings, norms, routers, some attention) at higher
+precision, so they are larger than the CALC figure; the community 4-bit checkpoint below is
+474 GB, not ~376 GB. Rental prices move daily; the rows below are a dated snapshot, re-check
+them before you rent.
+
+| Item | Value | Source |
+|---|---|---|
+| Official FP8 checkpoint | `zai-org/GLM-5.2-FP8` (Z.ai), F8_E4M3 weights | [HF: zai-org/GLM-5.2-FP8](https://huggingface.co/zai-org/GLM-5.2-FP8) |
+| vLLM recipe for it | FP8 "fits on a single 8xH200 / 8xH20 node"; TP 8, `--kv-cache-dtype fp8`; the 8xH200 example adds MTP with 5 speculative tokens | [recipes.vllm.ai/zai-org/GLM-5.2](https://recipes.vllm.ai/zai-org/GLM-5.2) |
+| Community 4-bit checkpoint | `cyankiwi/GLM-5.2-AWQ-INT4` (AWQ, compressed-tensors), 474.22 GB; the card states no tested vLLM version, no GPUs, and no accuracy numbers of its own | [HF: cyankiwi/GLM-5.2-AWQ-INT4](https://huggingface.co/cyankiwi/GLM-5.2-AWQ-INT4) |
+| Official 4-bit | None from Z.ai. The recipe lists NVFP4 (`nvidia/GLM-5.2-NVFP4`, ~465 GB) for Blackwell GPUs only | [recipes.vllm.ai/zai-org/GLM-5.2](https://recipes.vllm.ai/zai-org/GLM-5.2) |
+| 8×H100, on-demand | $21.82/hr ($2.73 per GPU-hour) | [aquanode.io/pricing](https://www.aquanode.io/pricing), 2026-12-30 |
+| 8×H200, on-demand | $30.32/hr ($3.79 per GPU-hour) | [aquanode.io/pricing](https://www.aquanode.io/pricing), 2026-12-30 |
+| 8×B200, on-demand | $64.74/hr ($8.09 per GPU-hour) | [aquanode.io/pricing](https://www.aquanode.io/pricing), 2026-12-30 |
+
+The prices are the lowest live per-GPU offer across a marketplace, multiplied by 8; they are
+not a fixed rate card, and the page does not say whether the H100 offer is SXM or PCIe.
+Tensor parallelism across 8 GPUs needs NVLink (SXM), so confirm the node type before renting.
+
 ---
 
 ## 4. The serving stack (REF — tools and versions)
@@ -144,7 +167,7 @@ the current line as of mid-2026. Verify against each project's own release page 
 
 | Component | Role in this project | Version (mid-2026) | Source |
 |---|---|---|---|
-| vLLM | Inference engine: PagedAttention, continuous batching, speculative decoding, OpenAI-compatible `vllm serve` | 0.11.0 (2025-10-04); current PyPI line 0.25.x | [pypi.org/project/vllm](https://pypi.org/project/vllm/) · [docs.vllm.ai](https://docs.vllm.ai/en/latest/serving/parallelism_scaling.html) |
+| vLLM | Inference engine: PagedAttention, continuous batching, speculative decoding, OpenAI-compatible `vllm serve` | GLM-5.2 needs >= 0.24.0; the recipe pins 0.28.0 (image `vllm/vllm-openai:v0.28.0`) | [recipes.vllm.ai/zai-org/GLM-5.2](https://recipes.vllm.ai/zai-org/GLM-5.2) · [pypi.org/project/vllm](https://pypi.org/project/vllm/) · [docs.vllm.ai](https://docs.vllm.ai/en/latest/serving/parallelism_scaling.html) |
 | — tensor parallel | `--tensor-parallel-size N` splits layers across GPUs in a node (Megatron-LM algorithm) | — | [docs.vllm.ai/.../parallelism_scaling](https://docs.vllm.ai/en/latest/serving/parallelism_scaling.html) |
 | — pipeline parallel | `--pipeline-parallel-size M` splits layers across nodes | — | [docs.vllm.ai/.../parallelism_scaling](https://docs.vllm.ai/en/latest/serving/parallelism_scaling.html) |
 | GuideLLM | Load generation and SLO evaluation: full distributions for TTFT, ITL, end-to-end latency; profiles synchronous, concurrent, throughput, constant (rate), poisson, sweep | vllm-project/guidellm | [github.com/vllm-project/guidellm](https://github.com/vllm-project/guidellm) |

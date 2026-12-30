@@ -23,15 +23,19 @@ spec:
     spec:
       containers:
         - name: vllm
-          image: vllm/vllm-openai:latest   # pin to the exact tag you tested (FACTS §4)
+          image: vllm/vllm-openai:v0.28.0   # the tag vLLM's GLM-5.2 recipe pins (FACTS §4)
           args:
-            - "--model=zai-org/GLM-5.2"
-            - "--quantization=fp8"
+            # The pre-quantized FP8 checkpoint; vLLM reads its scheme, so no --quantization.
+            - "--model=zai-org/GLM-5.2-FP8"
+            - "--served-model-name"
+            - "zai-org/GLM-5.2"
+            - "zai-org/GLM-5.2-FP8"
             - "--tensor-parallel-size=8"
+            - "--kv-cache-dtype=fp8"
             - "--gpu-memory-utilization=0.90"
             - "--max-model-len=131072"
             - "--enable-chunked-prefill"
-            - "--speculative-config={\"method\":\"mtp\",\"num_speculative_tokens\":3}"
+            - "--speculative-config={\"method\":\"mtp\",\"num_speculative_tokens\":5}"
             - "--host=0.0.0.0"
             - "--port=8000"
           ports:

@@ -21,10 +21,11 @@ pytest-asyncio>=0.24,<1.0
 anyio>=4.6,<5.0
 
 # --- Engine (GPU node only; do not install on a laptop) -----------------------
-# vLLM 0.11.0 shipped 2025-10-04; the current PyPI line as of mid-2026 is 0.25.x.
-# Pin the exact patch you install and record it in engine/engine_args.md.
-#   pip install "vllm>=0.11,<0.26"
-# vllm>=0.11,<0.26
+# vLLM's GLM-5.2 recipe requires vLLM >= 0.24.0 (the glm47 parsers) and pins
+# 0.28.0, also shipped as the vllm/vllm-openai:v0.28.0 image (FACTS §4). Pin the
+# exact patch you install and record it in engine/engine_args.md.
+#   pip install "vllm==0.28.0"
+# vllm==0.28.0
 
 # --- Load generation (install where you drive traffic from) -------------------
 # GuideLLM produces full TTFT / ITL / latency distributions and the sweep profile

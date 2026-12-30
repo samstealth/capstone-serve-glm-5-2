@@ -126,7 +126,11 @@ two nodes with pipeline parallelism. The reasoning is worked out in
 
 1. **Pick the precision that fits your node** using the table above and
    `engine/quantization_notes.md`. Set `MODEL_ID`, `DTYPE`, and
-   `TENSOR_PARALLEL_SIZE` in your `.env` (copy `.env.example`).
+   `TENSOR_PARALLEL_SIZE` in your `.env` (copy `.env.example`). The default is the
+   official FP8 checkpoint (`zai-org/GLM-5.2-FP8`) on one 8×H200 node. 8×H100 with
+   4-bit costs less per hour, but it relies on an untested community checkpoint and
+   needs a quality re-check; the notes work through why FP8 on H200 is usually
+   cheaper per finished run.
 2. **Serve the engine.** `make serve` launches vLLM with tensor parallelism. On a
    laptop with no GPU, `make mock-engine` runs a small streaming stub so the rest of
    the pipeline works end to end. The stub has a fixed capacity (16 decode slots by

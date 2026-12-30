@@ -183,13 +183,20 @@ async def one_request(
 
 
 def _content_delta(event: dict) -> str:
-    """Pull the streamed text out of one OpenAI chunk, if any."""
+    """Pull the streamed text out of one OpenAI chunk, if any.
+
+    A reasoning model served with vLLM's ``--reasoning-parser`` streams its thinking
+    in ``reasoning_content`` (``reasoning`` in newer versions) and only the answer in
+    ``content``. Both are generated tokens the user waits for, so both count: reading
+    ``content`` alone would push TTFT out to the end of the thinking and undercount
+    output tokens.
+    """
     try:
         choice = event["choices"][0]
     except (KeyError, IndexError, TypeError):
         return ""
     delta = choice.get("delta") or {}
-    return delta.get("content") or ""
+    return delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning") or ""
 
 
 async def run_level(

@@ -14,8 +14,9 @@ applications:
     route_prefix: /
     import_path: glm_serve:build_app
     args:
-      model_id: zai-org/GLM-5.2
-      quantization: fp8
+      # The pre-quantized FP8 checkpoint; the FP8 scheme is read from it.
+      model_id: zai-org/GLM-5.2-FP8
+      kv_cache_dtype: fp8
       tensor_parallel_size: 8
       max_model_len: 131072
     deployments:
