@@ -73,15 +73,15 @@ cost: ## Self-hosted cost per 1M good output tokens vs the hosted API price. Nee
 
 # --- Observability ------------------------------------------------------------
 .PHONY: dashboards
-dashboards: ## Print where the Grafana dashboards and alert rules live for import.
-	@echo "Import these into Grafana / Prometheus:"
+dashboards: ## Print where the Grafana dashboards and alert rules live (make up loads them for you).
+	@echo "make up provisions these; import them by hand into another Grafana / Prometheus:"
 	@echo "  observability/dashboards/goodput.json"
 	@echo "  observability/dashboards/engine.json"
 	@echo "  observability/alerts.yaml"
 
 # --- Local stack --------------------------------------------------------------
 .PHONY: up
-up: ## Bring up the local stack (gateway + mock engine + Prometheus + Grafana) with docker compose.
+up: ## Bring up the local stack (gateway + mock engine + Prometheus + Grafana) with docker compose. Grafana: http://localhost:3000
 	docker compose up --build
 
 .PHONY: down

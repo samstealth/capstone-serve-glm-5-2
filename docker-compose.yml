@@ -6,8 +6,13 @@
 # stub. To point the gateway at a real vLLM engine instead, set GATEWAY_PRIMARY_POOL
 # to that engine's URL and drop the mock-engine service.
 #
-# Bring it up:  docker compose up --build
-# Drive it:     TARGET_API_KEYS=sk-load-1,sk-load-2,sk-load-3,sk-load-4 make loadtest
+# Bring it up:  docker compose up --build        (or: make up)
+# Drive it:     TARGET_API_KEYS=sk-load-1,sk-load-2,sk-load-3,sk-load-4 make spike-harness
+# Watch it:     Grafana http://localhost:3000 (dashboards in "GLM-5.2 serving"),
+#               Prometheus http://localhost:9090/alerts
+#
+# Ports are published on 127.0.0.1 only: Grafana runs with anonymous Admin access
+# for the demo, which should not be reachable from the rest of your network.
 #
 # The mock engine has 16 decode slots and the gateway admits up to 64, so a sweep
 # past 16 concurrent queues inside the engine: the cascade. Set GATEWAY_MAX_INFLIGHT
@@ -21,6 +26,12 @@ services:
     command: ["python", "-m", "harness.mock_engine", "--port", "8000"]
     environment:
       MOCK_MAX_NUM_SEQS: "16"
+    # The image's own HEALTHCHECK probes the gateway's :8080; the stub listens on :8000.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx,sys; sys.exit(0 if httpx.get('http://localhost:8000/health').status_code==200 else 1)"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
     expose:
       - "8000"
 
@@ -40,14 +51,15 @@ services:
       GATEWAY_RATE_PER_SEC: "50"
       GATEWAY_RATE_BURST: "100"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
   prometheus:
     image: prom/prometheus:latest
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yaml:/etc/prometheus/alerts.yaml:ro
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
 
   grafana:
     image: grafana/grafana:latest
@@ -57,6 +69,9 @@ services:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: "Admin"
     volumes:
+      # Provisioning wires the Prometheus datasource and loads both dashboards on
+      # startup, so Grafana opens ready to read instead of empty.
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/dashboards:/var/lib/grafana/dashboards:ro
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"

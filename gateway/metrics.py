@@ -15,12 +15,14 @@ from __future__ import annotations
 
 from prometheus_client import Counter, Gauge, Histogram
 
-# Time to first token, seconds. Buckets cluster below and around the 2 s TTFT SLO.
+# Time to first token, seconds. Buckets cluster below and around the 2 s TTFT SLO,
+# and reach out to 120 s (the request timeout) so a cascade's queueing shows its real
+# size: histogram_quantile can never report more than the highest finite bucket.
 TTFT = Histogram(
     "gateway_ttft_seconds",
     "Time from request received to first token streamed to the client.",
     labelnames=("identity", "model"),
-    buckets=(0.05, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0),
+    buckets=(0.05, 0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0, 10.0, 20.0, 30.0, 60.0, 120.0),
 )
 
 # Inter-token latency, seconds. Sub-second buckets: decode should feel smooth.

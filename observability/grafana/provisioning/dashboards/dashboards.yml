@@ -1,0 +1,11 @@
+# Load every dashboard JSON in observability/dashboards (mounted read-only at
+# /var/lib/grafana/dashboards by docker-compose.yml) into a "GLM-5.2 serving" folder.
+apiVersion: 1
+providers:
+  - name: glm-serving
+    folder: GLM-5.2 serving
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

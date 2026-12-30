@@ -23,6 +23,12 @@ load test has a real ceiling to find and the goodput curve has a gap to show:
   that queues without bound is exactly what a gateway without admission control
   cascades into, and the gateway's ``GATEWAY_MAX_INFLIGHT`` is what should stop it.
 
+It also serves ``/metrics`` in Prometheus format under the vLLM names the engine
+dashboard reads: ``vllm:num_requests_running``, ``vllm:num_requests_waiting`` and
+``vllm:generation_tokens_total``. It exports nothing for KV-cache usage or
+speculative decoding, because the stub has neither; those panels stay empty until a
+real engine is scraped.
+
 Every knob is a flag with an environment default, so ``make mock-engine`` and
 ``docker compose`` can both tune it::
 
@@ -42,7 +48,8 @@ from contextlib import asynccontextmanager
 from typing import AsyncIterator, Optional
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, generate_latest
 
 
 class EngineSim:
@@ -126,6 +133,18 @@ def create_app(engine: Optional[EngineSim] = None) -> FastAPI:
     app = FastAPI(title="mock-engine (wiring stub, not GLM-5.2)")
     app.state.engine = sim
 
+    # A registry per app, so each instance (and each test) has its own counters.
+    registry = CollectorRegistry()
+    Gauge("vllm:num_requests_running", "Requests holding a decode slot (stub).",
+          registry=registry).set_function(lambda: sim.running)
+    Gauge("vllm:num_requests_waiting", "Requests queued for a decode slot (stub).",
+          registry=registry).set_function(lambda: sim.waiting)
+    generated = Counter("vllm:generation_tokens", "Tokens the stub has streamed.", registry=registry)
+
+    @app.get("/metrics")
+    async def metrics() -> Response:
+        return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
+
     @app.get("/health")
     async def health() -> dict:
         return {"status": "ok"}
@@ -156,6 +175,7 @@ def create_app(engine: Optional[EngineSim] = None) -> FastAPI:
                 await asyncio.sleep(sim.prefill_s)
                 for _ in range(max_tokens):
                     await asyncio.sleep(sim.step_delay())
+                    generated.inc()
             text = " ".join(f"tok{i}" for i in range(max_tokens))
             return JSONResponse(
                 {
@@ -182,6 +202,7 @@ def create_app(engine: Optional[EngineSim] = None) -> FastAPI:
                 yield _chunk(completion_id, model, "", None)  # role/open frame
                 for i in range(max_tokens):
                     await asyncio.sleep(sim.step_delay())
+                    generated.inc()
                     yield _chunk(completion_id, model, f"tok{i} ", None)
                 yield _chunk(completion_id, model, None, "length")
             yield "data: [DONE]\n\n"

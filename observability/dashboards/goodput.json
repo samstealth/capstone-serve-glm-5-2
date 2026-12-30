@@ -27,7 +27,7 @@
       "description": "Raw completed rate against the rate that met the SLO. When these separate, the service is doing work that does not count.",
       "targets": [
         { "expr": "sum(rate(gateway_requests_total{outcome=\"ok\"}[1m]))", "legendFormat": "throughput ok/s" },
-        { "expr": "sum(rate(gateway_e2e_seconds_bucket{le=\"20\"}[1m]))", "legendFormat": "within-latency-SLO/s" }
+        { "expr": "sum(rate(gateway_e2e_seconds_bucket{le=\"20.0\"}[1m]))", "legendFormat": "within-latency-SLO/s" }
       ]
     },
     {

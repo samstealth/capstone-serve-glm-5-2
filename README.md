@@ -155,7 +155,14 @@ two nodes with pipeline parallelism. The reasoning is worked out in
    within SLO in the recovery phase. It writes `loadtest/report/spike.json` and a
    timeline, `spike_timeline.png`. `make spike` is the GuideLLM variant.
 8. **Read it in Grafana.** `make up` brings up the gateway, the mock engine,
-   Prometheus, and Grafana together, with the dashboards from `observability/`.
+   Prometheus, and Grafana together. Grafana (http://localhost:3000) opens with the
+   Prometheus datasource and both dashboards already loaded, in a "GLM-5.2 serving"
+   folder; Prometheus (http://localhost:9090) loads the SLO alerts from
+   `observability/alerts.yaml`. Drive it with `make spike-harness` or `make loadtest`
+   (both default to the stack's gateway on :8080) and watch the goodput dashboard.
+   The mock exports running, waiting, and generated-token metrics under vLLM's names,
+   so the engine dashboard's KV-cache and speculative-decoding panels stay empty
+   until a real engine is scraped. `make down` stops it.
 9. **Deploy to Kubernetes** with the manifests in `deploy/` when you have a real
    cluster: KServe or the raw vLLM Deployment, plus the KEDA ScaledObject and the HPA.
 

@@ -182,3 +182,15 @@ async def test_run_phases_keeps_the_schedule_and_tags_each_request():
     assert min(r.sent_s for r in by_phase["spike"]) >= 0.24
     assert min(r.sent_s for r in by_phase["recovery"]) >= 0.49
     assert 0.7 <= duration < 1.5
+
+
+async def test_mock_engine_exports_vllm_named_metrics():
+    app = create_app(EngineSim(max_num_seqs=2, prefill_s=0, itl_s=0))
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport) as client:
+        await run_level(_spec(base_url="http://mock/v1", output_tokens=3),
+                        concurrency=1, num_requests=2, client=client)
+        text = (await client.get("http://mock/metrics")).text
+    assert "vllm:num_requests_running 0.0" in text
+    assert "vllm:num_requests_waiting 0.0" in text
+    assert "vllm:generation_tokens_total 6.0" in text   # 2 requests x 3 tokens

@@ -3,6 +3,12 @@
 # this file is only for the laptop stack.
 global:
   scrape_interval: 10s
+  evaluation_interval: 10s
+
+# The SLO alerts (mounted by docker-compose.yml). Firing alerts show at
+# http://localhost:9090/alerts while a load test runs.
+rule_files:
+  - /etc/prometheus/alerts.yaml
 
 scrape_configs:
   - job_name: gateway
@@ -10,8 +16,17 @@ scrape_configs:
     static_configs:
       - targets: ["gateway:8080"]
 
-  # The mock engine does not export Prometheus metrics; a real vLLM engine does, on
-  # /metrics. Uncomment and point at it when you swap the stub for a real engine.
+  # The mock engine exports a few vLLM-named gauges (running, waiting, generated
+  # tokens) so the engine dashboard has data. The pool label is what the dashboard's
+  # $pool variable selects on. Replace this job with the vllm one below when you
+  # swap the stub for a real engine.
+  - job_name: mock-engine
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["mock-engine:8000"]
+        labels:
+          pool: mock-engine
+
   # - job_name: vllm
   #   metrics_path: /metrics
   #   static_configs:
