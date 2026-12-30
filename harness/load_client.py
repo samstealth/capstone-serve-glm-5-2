@@ -23,7 +23,7 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import httpx
 
@@ -52,14 +52,59 @@ def make_prompt(prompt_tokens: int) -> str:
 @dataclass
 class RequestSpec:
     base_url: str
-    api_key: Optional[str]
     model: str
     prompt_tokens: int
     output_tokens: int
+    # The keys requests are spread across, round-robin. Each key is its own
+    # identity at the gateway, so its own rate-limit bucket: a capacity sweep that
+    # sends everything with one key measures that key's rate limit, not the
+    # service. Empty means no Authorization header.
+    api_keys: Tuple[str, ...] = ()
     timeout_s: float = 120.0
 
+    def key_for(self, index: int) -> Optional[str]:
+        """The key the ``index``-th request of a level is sent with."""
+        if not self.api_keys:
+            return None
+        return self.api_keys[index % len(self.api_keys)]
 
-async def one_request(client: httpx.AsyncClient, spec: RequestSpec) -> RequestRecord:
+
+def parse_api_keys(raw: str) -> Tuple[str, ...]:
+    """Parse a comma-separated key list, accepting the gateway's ``key:identity`` form.
+
+    ``sk-a,sk-b`` and ``sk-a:team-a,sk-b:team-b`` both yield ``("sk-a", "sk-b")``, so
+    one value can configure the gateway (GATEWAY_API_KEYS) and drive it
+    (TARGET_API_KEYS).
+    """
+    keys = []
+    for item in raw.split(","):
+        key = item.split(":", 1)[0].strip()
+        if key:
+            keys.append(key)
+    return tuple(keys)
+
+
+# The gateway's 429 bodies carry an OpenAI-shaped error type that says which
+# control refused the request (gateway/app.py). Anything else, such as a 429 from a
+# raw engine or a hosted API, is recorded as "unknown".
+_SHED_REASONS = {
+    "rate_limit_exceeded": "rate_limited",   # per-key token bucket: tenant fairness
+    "service_overloaded": "overloaded",      # admission control: whole-service capacity
+}
+
+
+def classify_429(body: bytes) -> str:
+    """Name the control that sent a 429, from its response body."""
+    try:
+        kind = json.loads(body)["error"]["type"]
+    except (ValueError, KeyError, TypeError):
+        return "unknown"
+    return _SHED_REASONS.get(kind, "unknown")
+
+
+async def one_request(
+    client: httpx.AsyncClient, spec: RequestSpec, api_key: Optional[str] = None
+) -> RequestRecord:
     """Send one streaming request and measure it."""
     payload = {
         "model": spec.model,
@@ -69,8 +114,9 @@ async def one_request(client: httpx.AsyncClient, spec: RequestSpec) -> RequestRe
         "stream": True,
     }
     headers = {"Accept": "text/event-stream"}
-    if spec.api_key:
-        headers["Authorization"] = f"Bearer {spec.api_key}"
+    key = api_key if api_key is not None else spec.key_for(0)
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
 
     url = spec.base_url.rstrip("/") + "/chat/completions"
     start = time.perf_counter()
@@ -82,10 +128,11 @@ async def one_request(client: httpx.AsyncClient, spec: RequestSpec) -> RequestRe
     try:
         async with client.stream("POST", url, json=payload, headers=headers, timeout=spec.timeout_s) as resp:
             if resp.status_code == 429:
-                await resp.aread()
+                body = await resp.aread()
                 return RequestRecord(
                     ttft_s=None, e2e_s=None, output_tokens=0,
                     status=429, success=False, shed=True,
+                    shed_reason=classify_429(body),
                 )
             if resp.status_code >= 400:
                 await resp.aread()
@@ -150,24 +197,36 @@ async def run_level(
     *,
     concurrency: int,
     num_requests: int,
-) -> tuple[List[RequestRecord], float]:
+    client: Optional[httpx.AsyncClient] = None,
+) -> Tuple[List[RequestRecord], float]:
     """Fire ``num_requests`` at a fixed ``concurrency`` and return records + wall time.
 
-    A semaphore holds the number of in-flight requests at ``concurrency``. The wall
-    time spans from the first request dispatched to the last one finished, which is
-    what the throughput rates in ``summarize`` divide by.
+    A semaphore holds the number of in-flight requests at ``concurrency``. Requests
+    rotate through ``spec.api_keys``. The wall time spans from the first request
+    dispatched to the last one finished, which is what the throughput rates in
+    ``summarize`` divide by. Pass ``client`` to reuse one (tests inject a mock
+    transport this way); otherwise a client is opened for the level.
     """
     sem = asyncio.Semaphore(concurrency)
     records: List[RequestRecord] = []
 
-    async with httpx.AsyncClient() as client:
-        async def worker() -> None:
+    async def drive(c: httpx.AsyncClient) -> float:
+        async def worker(index: int) -> None:
             async with sem:
-                rec = await one_request(client, spec)
+                rec = await one_request(c, spec, api_key=spec.key_for(index))
                 records.append(rec)
 
         start = time.perf_counter()
-        await asyncio.gather(*(worker() for _ in range(num_requests)))
-        duration = time.perf_counter() - start
+        await asyncio.gather(*(worker(i) for i in range(num_requests)))
+        return time.perf_counter() - start
+
+    if client is not None:
+        duration = await drive(client)
+    else:
+        # The default pool caps at 100 connections, which would silently hold a
+        # 128-concurrent level at 100. Size the pool to the level.
+        limits = httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency)
+        async with httpx.AsyncClient(limits=limits) as own:
+            duration = await drive(own)
 
     return records, duration

@@ -37,12 +37,17 @@ def main(argv=None) -> int:
     ceiling = find_ceiling(levels, slo)
 
     print(f"goodput target: {slo.goodput_fraction:.0%}")
-    print(f"{'concurrency':>12} {'goodput':>9} {'success':>9} {'ttft_p95_ms':>12} {'e2e_p99_s':>10} {'slo':>5}")
+    print(
+        f"{'concurrency':>12} {'goodput':>9} {'success':>9} {'overloaded':>11} "
+        f"{'rate_ltd':>9} {'ttft_p95_ms':>12} {'e2e_p99_s':>10} {'slo':>5}"
+    )
     for lv in levels:
         print(
             f"{lv['offered_concurrency']:>12} "
             f"{lv['goodput_fraction']:>8.1%} "
-            f"{lv['success_rate']:>8.1%} "
+            f"{_pct(lv['success_rate']):>9} "
+            f"{lv.get('shed_overloaded', 0):>11} "
+            f"{lv.get('shed_rate_limited', 0):>9} "
             f"{_fmt(lv['ttft_p95_ms']):>12} "
             f"{_fmt(lv['e2e_p99_s']):>10} "
             f"{'MET' if lv['slo_met'] else 'MISS':>5}"
@@ -50,11 +55,17 @@ def main(argv=None) -> int:
     print()
     print(f"ceiling: {ceiling.get('ceiling_concurrency')}")
     print(ceiling.get("note", ""))
+    for w in data.get("warnings", []):
+        print(f"warning: {w}")
     return 0
 
 
 def _fmt(v) -> str:
     return "n/a" if v is None else f"{v}"
+
+
+def _pct(v) -> str:
+    return "n/a" if v is None else f"{v:.1%}"
 
 
 if __name__ == "__main__":

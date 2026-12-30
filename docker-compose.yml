@@ -7,7 +7,11 @@
 # to that engine's URL and drop the mock-engine service.
 #
 # Bring it up:  docker compose up --build
-# Drive it:     TARGET_BASE_URL=http://localhost:8080/v1 TARGET_API_KEY=sk-local make loadtest
+# Drive it:     TARGET_API_KEYS=sk-load-1,sk-load-2,sk-load-3,sk-load-4 make loadtest
+#
+# The mock engine has 16 decode slots and the gateway admits up to 64, so a sweep
+# past 16 concurrent queues inside the engine: the cascade. Set GATEWAY_MAX_INFLIGHT
+# to 16 to watch admission control shed with clean 429s instead.
 
 services:
   mock-engine:
@@ -15,6 +19,8 @@ services:
       context: .
       dockerfile: Dockerfile
     command: ["python", "-m", "harness.mock_engine", "--port", "8000"]
+    environment:
+      MOCK_MAX_NUM_SEQS: "16"
     expose:
       - "8000"
 
@@ -25,8 +31,9 @@ services:
     depends_on:
       - mock-engine
     environment:
-      # A local key so auth is exercised. Never use this outside a laptop.
-      GATEWAY_API_KEYS: "sk-local:local"
+      # Local keys so auth is exercised. Never use these outside a laptop. Several
+      # keys, so a load test spreads over several rate-limit buckets.
+      GATEWAY_API_KEYS: "sk-local:local,sk-load-1:load-1,sk-load-2:load-2,sk-load-3:load-3,sk-load-4:load-4"
       GATEWAY_PRIMARY_POOL: "http://mock-engine:8000"
       GATEWAY_MAX_INFLIGHT: "64"
       GATEWAY_MAX_QUEUE: "16"

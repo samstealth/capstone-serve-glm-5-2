@@ -5,6 +5,10 @@
 SHELL := /bin/bash
 PY ?= python3
 TARGET_BASE_URL ?= http://localhost:8080/v1
+# Sweep shape for `make loadtest`. A laptop run against the mock engine can use a
+# shorter sweep, e.g.  make loadtest LEVELS=1,2,4,8,16,32,64 REQUESTS=64
+LEVELS ?= 1,2,4,8,16,32,64,128
+REQUESTS ?= 200
 
 .DEFAULT_GOAL := help
 
@@ -24,7 +28,7 @@ serve: ## Launch the vLLM engine with tensor parallelism (needs GPUs). Reads MOD
 	bash engine/serve_vllm.sh
 
 .PHONY: mock-engine
-mock-engine: ## Run a tiny OpenAI-compatible streaming stub so the gateway + harness run on a laptop. Not a benchmark.
+mock-engine: ## Run an OpenAI-compatible streaming stub with a fixed capacity (MOCK_MAX_NUM_SEQS slots) on a laptop. Not a benchmark.
 	$(PY) -m harness.mock_engine --port 8000
 
 # --- Gateway ------------------------------------------------------------------
@@ -35,7 +39,7 @@ gateway: ## Run the FastAPI gateway (auth, rate limit, SSE, retries, fallback, s
 # --- Load test ----------------------------------------------------------------
 .PHONY: loadtest
 loadtest: ## Sweep offered load and find the concurrency ceiling (pure-Python harness). Writes loadtest/report/.
-	$(PY) -m harness.run_harness --base-url $(TARGET_BASE_URL) --profile sweep --slo loadtest/slo.yaml --out loadtest/report
+	$(PY) -m harness.run_harness --base-url $(TARGET_BASE_URL) --profile sweep --levels $(LEVELS) --requests-per-level $(REQUESTS) --slo loadtest/slo.yaml --out loadtest/report
 
 .PHONY: sweep
 sweep: ## GuideLLM sweep variant (needs guidellm installed). Same output dir.

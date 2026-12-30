@@ -129,11 +129,17 @@ two nodes with pipeline parallelism. The reasoning is worked out in
    `TENSOR_PARALLEL_SIZE` in your `.env` (copy `.env.example`).
 2. **Serve the engine.** `make serve` launches vLLM with tensor parallelism. On a
    laptop with no GPU, `make mock-engine` runs a small streaming stub so the rest of
-   the pipeline works end to end. The stub is a wiring aid, not a benchmark.
+   the pipeline works end to end. The stub has a fixed capacity (16 decode slots by
+   default, slower steps as they fill, an unbounded queue past them), so a laptop
+   sweep has a real ceiling to find. It is a wiring aid, not a benchmark.
 3. **Run the gateway.** `make gateway` starts the FastAPI gateway on `:8080`, pointing
    at the engine pools named in your `.env`.
 4. **Point traffic at the gateway, not the engine.** The load test drives `:8080` so
-   it exercises auth, rate limits, and shedding the way real traffic does.
+   it exercises auth, rate limits, and shedding the way real traffic does. Spread the
+   load over several keys (`TARGET_API_KEYS`): the gateway rate-limits per key, and a
+   sweep that sends everything with one key finds that key's rate limit, not the
+   service's ceiling. The harness reports each 429 as `overloaded` (admission
+   control) or `rate_limited` (per-key) and warns when the second kind shows up.
 5. **Sweep offered load.** `make loadtest` ramps concurrency, measures every request,
    and writes a per-level summary plus the concurrency ceiling to `loadtest/report/`.
 6. **Render the curve.** `make curve` draws goodput versus throughput with the ceiling
@@ -155,12 +161,20 @@ in, and load it: `set -a; . ./.env; set +a`. Nothing below hardcodes a key.
 make install
 
 # --- On a laptop, with no GPU: wire the whole pipeline against a stub ---------
-make mock-engine          # a streaming OpenAI-compatible stub on :8000 (not GLM-5.2)
+# Four load keys, so four rate-limit buckets. One value configures the gateway and
+# drives it. Export these in every shell you use below.
+export GATEWAY_API_KEYS=sk-load-1:load-1,sk-load-2:load-2,sk-load-3:load-3,sk-load-4:load-4
+export TARGET_API_KEYS=$GATEWAY_API_KEYS
+make mock-engine          # a stub on :8000 with 16 decode slots (not GLM-5.2)
 make gateway              # the gateway on :8080, in another shell
-TARGET_BASE_URL=http://localhost:8080/v1 TARGET_API_KEY=sk-local \
-  make loadtest           # sweep, measure, find the ceiling → loadtest/report/
+make loadtest LEVELS=1,2,4,8,16,32,64 REQUESTS=64   # a shorter sweep → loadtest/report/
 make curve                # render loadtest/report/goodput_curve.png
-make test                 # unit tests: auth, 429, SSE, fallback, shedding, SLO math
+make ceiling              # per-level table, 429s split into overloaded vs rate-limited
+# The default gateway admits 256 at once, far past the stub's 16 slots, so past 16
+# concurrent the queue builds inside the engine: the cascade. Restart the gateway
+# with admission control sized to the engine and sweep again to watch it shed:
+GATEWAY_MAX_INFLIGHT=16 GATEWAY_MAX_QUEUE=0 make gateway
+make test                 # unit tests: auth, 429, SSE, fallback, shedding, SLO math, harness
 
 # --- On a GPU cluster: serve GLM-5.2 for real --------------------------------
 make serve                # vLLM, tensor-parallel, from MODEL_ID / DTYPE / TP size
@@ -235,9 +249,11 @@ The picture the project is about is the gap that opens between those two curves.
 - The KV-cache budget and the concurrency ceiling are hardware-specific. The table
   above sizes weights only; KV, activations, and framework overhead are measured off
   vLLM's startup log and `/metrics`, not estimated here.
-- The mock engine (`make mock-engine`) is a wiring stub. Any latency measured against
-  it describes the stub, and the harness labels the target so it is never confused
-  with a GLM-5.2 measurement.
+- The mock engine (`make mock-engine`) is a wiring stub. Its capacity model (decode
+  slots, batch slowdown, an unbounded queue) gives the sweep the right *shape*, but
+  its numbers are knobs (`MOCK_*` in `.env.example`), not a model of any GPU. Any
+  latency measured against it describes the stub, and the harness labels the target
+  so it is never confused with a GLM-5.2 measurement.
 - Quantizing to 4-bit changes the model numerically. Re-measure a slice of the quality
   benchmarks before serving a quantized checkpoint.
 

@@ -83,6 +83,7 @@ serve-glm-5-2/
 └── tests/
     ├── test_gateway.py               Auth rejects bad keys; 429 shape; SSE frames well-formed; fallback path taken
     ├── test_shed.py                  Over threshold, admission control sheds with 429 rather than queueing forever
+    ├── test_harness.py               Load client: 429 source, key rotation; mock engine: slots, queue, slowdown
     └── test_slo_parser.py            slo.yaml parses; goodput/ceiling math matches a fixed fixture
 ```
 

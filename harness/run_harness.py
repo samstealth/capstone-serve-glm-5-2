@@ -14,15 +14,18 @@ Usage::
 
     python -m harness.run_harness \\
         --base-url http://localhost:8080/v1 \\
-        --api-key "$TARGET_API_KEY" \\
+        --api-keys "$TARGET_API_KEYS" \\
         --profile sweep \\
         --levels 1,2,4,8,16,32,64,128 \\
         --requests-per-level 200 \\
         --slo loadtest/slo.yaml \\
         --out loadtest/report
 
-The secret is read from ``--api-key`` or the ``TARGET_API_KEY`` environment
-variable; nothing is hardcoded.
+The secrets are read from ``--api-keys`` / ``TARGET_API_KEYS`` (several keys,
+round-robin) or ``--api-key`` / ``TARGET_API_KEY`` (one key); nothing is hardcoded and
+no key is written to the report. Use several keys for a capacity sweep: the gateway
+rate-limits per key, so one key at high concurrency hits its own rate limit long
+before the service hits its capacity, and the "ceiling" you find is the rate limit.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from pathlib import Path
 # module (python -m harness.run_harness) by putting the repo root on the path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from harness.load_client import RequestSpec, run_level          # noqa: E402
+from harness.load_client import RequestSpec, parse_api_keys, run_level  # noqa: E402
 from harness.metrics import find_ceiling, summarize             # noqa: E402
 from harness.slo import Slo, load_slo                           # noqa: E402
 
@@ -47,7 +50,11 @@ from harness.slo import Slo, load_slo                           # noqa: E402
 def parse_args(argv=None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Load-test a GLM-5.2 endpoint and report goodput vs load.")
     p.add_argument("--base-url", default=os.environ.get("TARGET_BASE_URL", "http://localhost:8080/v1"))
-    p.add_argument("--api-key", default=os.environ.get("TARGET_API_KEY", ""))
+    p.add_argument("--api-key", default=os.environ.get("TARGET_API_KEY", ""),
+                   help="one key for every request (ignored when --api-keys is set)")
+    p.add_argument("--api-keys", default=os.environ.get("TARGET_API_KEYS", ""),
+                   help="comma-separated keys to spread requests across, round-robin; "
+                        "accepts the gateway's key:identity form")
     p.add_argument("--model", default=os.environ.get("MODEL_ID", "zai-org/GLM-5.2"))
     p.add_argument("--profile", choices=["sweep", "spike"], default="sweep")
     p.add_argument("--levels", default="1,2,4,8,16,32,64,128",
@@ -64,10 +71,17 @@ def parse_args(argv=None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def _keys(args) -> tuple:
+    keys = parse_api_keys(args.api_keys)
+    if not keys and args.api_key:
+        keys = (args.api_key,)
+    return keys
+
+
 def _spec(args, slo: Slo) -> RequestSpec:
     return RequestSpec(
         base_url=args.base_url,
-        api_key=args.api_key or None,
+        api_keys=_keys(args),
         model=args.model,
         prompt_tokens=args.prompt_tokens or slo.prompt_tokens,
         output_tokens=args.output_tokens or slo.output_tokens,
@@ -119,12 +133,41 @@ def _write_records(out_dir: Path, concurrency: int, records) -> None:
             fh.write(json.dumps(rec.to_json()) + "\n")
 
 
+def _warnings(result: dict, args) -> list:
+    """Things about this run that would make its ceiling mean something else."""
+    out = []
+    levels = result["levels"]
+    limited = sum(lv.get("shed_rate_limited", 0) for lv in levels)
+    if limited:
+        hit = [str(lv["offered_concurrency"]) for lv in levels if lv.get("shed_rate_limited")]
+        out.append(
+            f"{limited} requests were refused by the per-key rate limit (at concurrency "
+            f"{', '.join(hit)}), not by capacity. With {len(_keys(args)) or 'no'} key(s) the "
+            "ceiling may be the rate limit; spread load over more keys (TARGET_API_KEYS) "
+            "or raise GATEWAY_RATE_PER_SEC / GATEWAY_RATE_BURST."
+        )
+    short = [str(lv["offered_concurrency"]) for lv in levels
+             if lv["offered_concurrency"] > args.requests_per_level]
+    if short:
+        out.append(
+            f"--requests-per-level {args.requests_per_level} is below the offered concurrency "
+            f"at {', '.join(short)}, so those levels never reached their stated concurrency."
+        )
+    return out
+
+
 def _print_level(s: dict) -> None:
+    shed = (
+        f"shed={s['shed']} (overloaded={s.get('shed_overloaded', 0)} "
+        f"rate_limited={s.get('shed_rate_limited', 0)})"
+        if s["shed"] else "shed=0"
+    )
+    success = "n/a" if s["success_rate"] is None else f"{s['success_rate']:.1%}"
     print(
         "  "
         f"good={s['goodput_fraction']:.1%}  "
-        f"success={s['success_rate']:.1%}  "
-        f"shed={s['shed']}  "
+        f"success={success}  "
+        f"{shed}  "
         f"ttft_p95={_fmt(s['ttft_p95_ms'])}ms  "
         f"e2e_p99={_fmt(s['e2e_p99_s'])}s  "
         f"tok/s={s['output_tokens_per_s']}  "
@@ -150,6 +193,7 @@ def main(argv=None) -> int:
         "base_url": args.base_url,
         "model": args.model,
         "requests_per_level": args.requests_per_level,
+        "api_keys_used": len(_keys(args)),
         "started_epoch": started,
         "slo": {
             "ttft_p95_ms": slo.ttft_p95_ms,
@@ -159,11 +203,15 @@ def main(argv=None) -> int:
         },
     }
 
+    result["warnings"] = _warnings(result, args)
+
     summary_path = out_dir / "summary.json"
     summary_path.write_text(json.dumps(result, indent=2))
     print()
     ceiling = result["ceiling"]
     print(f"ceiling: {ceiling.get('ceiling_concurrency')}  ({ceiling.get('note')})")
+    for w in result["warnings"]:
+        print(f"warning: {w}")
     print(f"wrote {summary_path}")
     return 0
 

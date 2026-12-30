@@ -11,8 +11,20 @@ The goodput rule, stated once:
     and its TTFT stayed under the SLO's TTFT bound and its end-to-end latency stayed
     under the SLO's latency bound. Goodput is the count of good requests over the
     count offered. A request the service cleanly shed with a 429 is *not* good, but
-    it is also not a failure of the service; success rate and goodput are reported
-    side by side so shedding is visible as shedding, not as a crash.
+    it is also not a failure of the service: success rate is computed over the
+    requests the service *admitted* (offered minus shed), so a clean 429 lowers
+    goodput without lowering success rate. Shedding shows up as shedding, not as a
+    crash.
+
+Each shed request also records which control refused it (``shed_reason``):
+
+    ``rate_limited``  the per-key token bucket (tenant fairness)
+    ``overloaded``    admission control (whole-service capacity)
+    ``unknown``       a 429 whose body does not say, e.g. from a raw engine
+
+The two mean different things for the concurrency ceiling. Overload is the service
+reaching its limit; a per-key rate limit is the load generator's own key running out
+of budget, which says nothing about capacity.
 """
 
 from __future__ import annotations
@@ -34,12 +46,15 @@ class RequestRecord:
     success: bool                    # a valid completion returned
     shed: bool = False               # refused with a clean 429 (rate limit / admission)
     itl_samples: List[float] = field(default_factory=list)
+    shed_reason: Optional[str] = None  # rate_limited / overloaded / unknown, when shed
 
     def to_json(self) -> dict:
         d = asdict(self)
-        # Keep the JSONL small: drop the per-token samples unless present.
+        # Keep the JSONL small: drop the per-token samples and the empty reason.
         if not self.itl_samples:
             d.pop("itl_samples", None)
+        if self.shed_reason is None:
+            d.pop("shed_reason", None)
         return d
 
 
@@ -78,6 +93,9 @@ def summarize(records: Sequence[RequestRecord], slo: Slo, duration_s: float) -> 
     completed = [r for r in records if r.success]
     good = [r for r in records if is_good(r, slo)]
     shed = [r for r in records if r.shed]
+    admitted = offered - len(shed)
+    rate_limited = sum(1 for r in shed if r.shed_reason == "rate_limited")
+    overloaded = sum(1 for r in shed if r.shed_reason == "overloaded")
 
     ttfts = [r.ttft_s for r in completed if r.ttft_s is not None]
     e2es = [r.e2e_s for r in completed if r.e2e_s is not None]
@@ -96,8 +114,14 @@ def summarize(records: Sequence[RequestRecord], slo: Slo, duration_s: float) -> 
         "completed": len(completed),
         "good": len(good),
         "shed": len(shed),
+        "shed_rate_limited": rate_limited,
+        "shed_overloaded": overloaded,
+        "shed_unknown": len(shed) - rate_limited - overloaded,
+        "admitted": admitted,
         "duration_s": round(duration_s, 4),
-        "success_rate": round(len(completed) / offered, 4) if offered else 0.0,
+        # Over admitted requests: a clean 429 is not a failure (loadtest/slo.yaml).
+        # None when the service admitted nothing, so there was nothing to succeed at.
+        "success_rate": round(len(completed) / admitted, 4) if admitted else None,
         "goodput_fraction": round(len(good) / offered, 4) if offered else 0.0,
         "requests_per_s": round(rate(len(completed)), 3),
         "output_tokens_per_s": round(rate(total_output), 2),
@@ -120,7 +144,7 @@ def _slo_met(summary: Dict, slo: Slo) -> bool:
     checks = [
         (summary["ttft_p95_ms"] is not None and summary["ttft_p95_ms"] <= slo.ttft_p95_ms),
         (summary["e2e_p99_s"] is not None and summary["e2e_p99_s"] <= slo.e2e_p99_s),
-        (summary["success_rate"] >= slo.success_rate),
+        (summary["success_rate"] is not None and summary["success_rate"] >= slo.success_rate),
         (summary["goodput_fraction"] >= slo.goodput_fraction),
     ]
     return all(checks)

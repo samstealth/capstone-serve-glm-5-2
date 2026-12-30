@@ -83,6 +83,41 @@ def test_summarize_goodput_and_success_on_fixture():
     assert s["slo_met"] is False
 
 
+def test_clean_429_lowers_goodput_but_not_success_rate():
+    slo = _slo()
+    # 6 good, 1 hard failure, 2 shed by admission control, 1 by a per-key rate limit.
+    records = [RequestRecord(ttft_s=0.4, e2e_s=4.0, output_tokens=256, status=200, success=True)
+               for _ in range(6)]
+    records.append(RequestRecord(ttft_s=None, e2e_s=None, output_tokens=0, status=0, success=False))
+    for reason in ("overloaded", "overloaded", "rate_limited"):
+        records.append(RequestRecord(ttft_s=None, e2e_s=None, output_tokens=0, status=429,
+                                     success=False, shed=True, shed_reason=reason))
+
+    s = summarize(records, slo, duration_s=10.0)
+    assert s["offered"] == 10
+    assert s["shed"] == 3
+    assert s["shed_overloaded"] == 2
+    assert s["shed_rate_limited"] == 1
+    assert s["shed_unknown"] == 0
+    assert s["admitted"] == 7
+    # A clean 429 is not a failure (loadtest/slo.yaml): success is over admitted.
+    assert s["success_rate"] == round(6 / 7, 4)
+    # Goodput still counts against everything offered.
+    assert s["goodput_fraction"] == 0.6
+
+
+def test_success_rate_is_undefined_when_everything_was_shed():
+    slo = _slo()
+    records = [RequestRecord(ttft_s=None, e2e_s=None, output_tokens=0, status=429,
+                             success=False, shed=True, shed_reason="overloaded")
+               for _ in range(4)]
+    s = summarize(records, slo, duration_s=1.0)
+    assert s["admitted"] == 0
+    assert s["success_rate"] is None
+    assert s["goodput_fraction"] == 0.0
+    assert s["slo_met"] is False
+
+
 def test_find_ceiling_crosses_between_two_levels():
     slo = _slo()  # goodput target 0.95
     levels = [

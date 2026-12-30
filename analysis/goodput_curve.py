@@ -66,7 +66,13 @@ def render(summary_path: Path, out_path: Path, slo_path: Path) -> Path:
         f"Measured on {data.get('meta', {}).get('base_url', 'the target endpoint')}. "
         f"{ceiling.get('note', '')}"
     )
-    fig.text(0.5, -0.02, caption, ha="center", fontsize=8, color="#555555", wrap=True)
+    # A ceiling set by the load generator's own rate limit is not a capacity
+    # ceiling; say so on the figure, not only in the terminal.
+    for warning in data.get("warnings", []):
+        caption += f"\nWarning: {warning}"
+    # Anchor the caption by its top edge so extra warning lines grow downward, away
+    # from the axis label; bbox_inches="tight" below keeps them in the PNG.
+    fig.text(0.5, -0.01, caption, ha="center", va="top", fontsize=8, color="#555555", wrap=True)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.tight_layout()
